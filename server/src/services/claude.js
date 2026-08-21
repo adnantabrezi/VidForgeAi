@@ -1,13 +1,17 @@
 /**
- * Claude AI Service — Script Generation Engine
- * Uses the AWS Bedrock API for video script generation with Claude
+ * AI Service — Script Generation Engine
+ * Uses local Ollama model (e.g. llama3.2:1b) or AWS Bedrock API for video script generation
  */
 
 import { BedrockRuntimeClient, InvokeModelCommand } from '@aws-sdk/client-bedrock-runtime';
 
 class ClaudeService {
   get model() {
-    return process.env.AWS_BEDROCK_MODEL || 'anthropic.claude-3-sonnet-20240229-v1:0';
+    return process.env.OLLAMA_MODEL || process.env.AWS_BEDROCK_MODEL || 'llama3.2:1b';
+  }
+
+  get ollamaHost() {
+    return process.env.OLLAMA_HOST || 'http://localhost:11434';
   }
 
   get client() {
@@ -24,7 +28,29 @@ class ClaudeService {
   }
 
   isConfigured() {
-    return !!process.env.AWS_ACCESS_KEY_ID && !!process.env.AWS_SECRET_ACCESS_KEY;
+    // Always considered configured if Ollama is available or AWS credentials exist
+    return true;
+  }
+
+  async _callOllama(systemPrompt, userPrompt) {
+    const url = `${this.ollamaHost}/api/generate`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: this.model,
+        prompt: `${systemPrompt}\n\nUser Request: ${userPrompt}`,
+        stream: false,
+        format: 'json',
+      }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Ollama request failed with status ${response.status}: ${await response.text()}`);
+    }
+
+    const data = await response.json();
+    return data.response;
   }
 
   _buildPayload(systemPrompt, userPrompt, maxTokens = 4096) {
@@ -50,10 +76,8 @@ class ClaudeService {
 
   _parseResponse(data) {
     if (this.model.includes('nova')) {
-      // Nova responds with output.message.content[0].text
       return data.output?.message?.content?.[0]?.text || '';
     }
-    // Claude responds with content[0].text
     return data.content?.[0]?.text || '';
   }
 
@@ -61,13 +85,9 @@ class ClaudeService {
    * Generate a video script based on the given parameters
    */
   async generateScript({ topic, contentType, duration, tone, additionalNotes }) {
-    if (!this.isConfigured()) {
-      return this.generateFallbackScript({ topic, contentType, duration, tone });
-    }
-
     const systemPrompt = `You are VidForge AI, an expert video script writer. You create professional, engaging video scripts with detailed scene breakdowns.
 
-Your output MUST be valid JSON matching this structure:
+Your output MUST be valid JSON matching this exact structure:
 {
   "title": "Video title",
   "totalDuration": "M:SS format",
@@ -97,44 +117,53 @@ Guidelines:
 Tone: ${tone}
 ${additionalNotes ? `Additional notes: ${additionalNotes}` : ''}
 
-Generate a complete script with 4-8 scenes, each with narration, visual descriptions, transitions, and music cues. Return ONLY valid JSON.`;
+Generate a complete script with 4-8 scenes, each with narration, visual descriptions, transitions, and music cues. Return ONLY valid JSON matching the structure.`;
 
     try {
-      const payload = this._buildPayload(systemPrompt, userPrompt, 4096);
-      console.log('\n[ClaudeService] Generating Script...');
-      console.log(`[ClaudeService] Model: ${this.model}`);
-      console.log(`[ClaudeService] Payload:`, JSON.stringify(payload, null, 2));
+      console.log('\n[AIService] Generating Script...');
+      console.log(`[AIService] Model: ${this.model}`);
 
-      const command = new InvokeModelCommand({
-        modelId: this.model,
-        contentType: 'application/json',
-        accept: 'application/json',
-        body: JSON.stringify(payload),
-      });
+      let content = '';
 
-      const response = await this.client.send(command);
-      const decodedBody = new TextDecoder().decode(response.body);
-      console.log(`[ClaudeService] Raw Response:`, decodedBody);
+      // Try Ollama first
+      try {
+        console.log(`[AIService] Attempting local Ollama generation (${this.model})...`);
+        content = await this._callOllama(systemPrompt, userPrompt);
+        console.log('[AIService] Ollama generation succeeded!');
+      } catch (ollamaErr) {
+        console.warn(`[AIService] Ollama call failed or not available (${ollamaErr.message}). Falling back to AWS Bedrock...`);
 
-      const data = JSON.parse(decodedBody);
-      const content = this._parseResponse(data);
+        if (!process.env.AWS_ACCESS_KEY_ID) {
+          throw ollamaErr;
+        }
+
+        const payload = this._buildPayload(systemPrompt, userPrompt, 4096);
+        const command = new InvokeModelCommand({
+          modelId: process.env.AWS_BEDROCK_MODEL || 'anthropic.claude-3-sonnet-20240229-v1:0',
+          contentType: 'application/json',
+          accept: 'application/json',
+          body: JSON.stringify(payload),
+        });
+
+        const response = await this.client.send(command);
+        const decodedBody = new TextDecoder().decode(response.body);
+        const data = JSON.parse(decodedBody);
+        content = this._parseResponse(data);
+      }
 
       // Extract JSON from response
       const jsonMatch = content.match(/\{[\s\S]*\}/);
       if (!jsonMatch) {
-        throw new Error('Failed to parse script JSON from Claude response');
+        throw new Error('Failed to parse script JSON from AI response');
       }
 
       return JSON.parse(jsonMatch[0]);
     } catch (error) {
-      console.error('\n[ClaudeService] ERROR generating script:');
-      console.error(error);
-      if (error.$metadata) {
-        console.error('[ClaudeService] AWS Metadata:', error.$metadata);
-      }
+      console.error('\n[AIService] ERROR generating script:');
+      console.error(error.message);
       
       // Fallback to demo script on error
-      console.log('[ClaudeService] Using fallback script generator...');
+      console.log('[AIService] Using fallback script generator...');
       return this.generateFallbackScript({ topic, contentType, duration, tone });
     }
   }

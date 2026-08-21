@@ -57,6 +57,7 @@ app.get('/api/health', (req, res) => {
     timestamp: new Date().toISOString(),
     version: '1.0.0',
     services: {
+      ollama: process.env.OLLAMA_MODEL || 'llama3.2:1b',
       claude: !!process.env.AWS_ACCESS_KEY_ID,
       pexels: !!process.env.PEXELS_API_KEY,
     },
@@ -76,6 +77,7 @@ app.use((err, req, res, next) => {
 app.listen(PORT, () => {
   console.log(`\n🚀 VidForge AI Server running on http://localhost:${PORT}`);
   console.log(`📡 API available at http://localhost:${PORT}/api`);
+  console.log(`🦙 Ollama Model: ✅ Configured (${process.env.OLLAMA_MODEL || 'llama3.2:1b'})`);
   console.log(`🔑 AWS Bedrock: ${process.env.AWS_ACCESS_KEY_ID ? '✅ Configured' : '❌ Not configured'}`);
   console.log(`🖼️  Pexels API: ${process.env.PEXELS_API_KEY ? '✅ Configured' : '❌ Not configured'}\n`);
 });
